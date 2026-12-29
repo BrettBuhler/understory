@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { finish } from './finish.ts'
 import { BLADES, type BladeId } from './blades.ts'
 import { clamp, mix, rng, smooth } from './noise.ts'
 import type { Erect, LeafRule, Recipe, Rosette, Tuft } from './recipes.ts'
@@ -604,14 +605,6 @@ export function* raise(recipe: Recipe, seed: number, rounds = 60): Generator<voi
   // Heads are already nested: they only need shading.
   yield* settle(plant, recipe.leaf.heart ? 0 : rounds)
   return plant
-}
-
-/** Run a generator to its end in one go. */
-export function finish<T>(g: Generator<void, T>): T {
-  for (;;) {
-    const r = g.next()
-    if (r.done) return r.value
-  }
 }
 
 export const sprout = (recipe: Recipe, seed: number, rounds?: number) => finish(raise(recipe, seed, rounds))

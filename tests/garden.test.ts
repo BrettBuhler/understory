@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as THREE from 'three'
-import { paintBlade } from '../src/plants/blades.ts'
 import { Foliage, Garden, type Placement } from '../src/plants/garden.ts'
-import { finish, sprout } from '../src/plants/pose.ts'
+import { pickLevel } from '../src/plants/levels.ts'
+import { sprout } from '../src/plants/pose.ts'
 import { patch } from '../src/plants/patch.ts'
 import { PLANT_IDS, RECIPES } from '../src/plants/recipes.ts'
 import { fruitDepthMaterial, fruitMaterial, leafDepthMaterial, leafMaterial, plantUniforms, tubeDepthMaterial, tubeMaterial } from '../src/plants/shaders.ts'
@@ -57,7 +57,7 @@ test('every leaf starts inside its bay and gives finite numbers, standing or cut
 })
 
 test('the leaf shader still finds its places in this version of three', () => {
-  const m = leafMaterial('basil', finish(paintBlade('basil', 8)))
+  const m = leafMaterial('basil', new THREE.Texture(), new THREE.Texture())
   const { vertexShader, fragmentShader } = THREE.ShaderLib.physical
   const s = { vertexShader, fragmentShader, uniforms: {} } as unknown as THREE.WebGLProgramParametersWithUniforms
   m.onBeforeCompile(s, null as unknown as THREE.WebGLRenderer)
@@ -72,8 +72,8 @@ test('the leaf shader still finds its places in this version of three', () => {
 test('every plant shader finds all its places, and declares what it uses', (t) => {
   const error = t.mock.method(console, 'error', () => {})
   const make = {
-    leaf: () => leafMaterial('basil', finish(paintBlade('basil', 8))), leafDepth: () => leafDepthMaterial('basil'), headDepth: () => leafDepthMaterial('lettuce'),
-    head: () => leafMaterial('lettuce', finish(paintBlade('lettuce', 8))),
+    leaf: () => leafMaterial('basil', new THREE.Texture(), new THREE.Texture()), leafDepth: () => leafDepthMaterial('basil'), headDepth: () => leafDepthMaterial('lettuce'),
+    head: () => leafMaterial('lettuce', new THREE.Texture(), new THREE.Texture()),
     tube: tubeMaterial, tubeDepth: tubeDepthMaterial,
     tomato: () => fruitMaterial('tomato'), strawberry: () => fruitMaterial('strawberry'), fruitDepth: fruitDepthMaterial,
   }
@@ -99,4 +99,27 @@ test("the lamps and soft shadows find their places in three's shaders", (t) => {
   assert.match(THREE.ShaderChunk.lights_pars_begin, /lVector \+= bar/)
   patch('void main() {}', '#include <gone>', '')
   assert.equal(error.mock.callCount(), 1, 'a patch that misses says so')
+})
+
+test('coarser levels cover the same leaf with fewer triangles', () => {
+  const foliage = new Foliage(0.8)
+  for (const id of ['basil', 'chard', 'lettuce', 'rocket', 'petal'] as const) {
+    const { geo } = foliage.shape(id)
+    const levels = geo.userData.levels as Parameters<typeof pickLevel>[0]
+    const p = geo.attributes.position
+    const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
+    const area = levels.map(({ start, count }) => {
+      let sum = 0
+      for (let i = start; i < start + count; i += 3) {
+        v.forEach((x, k) => x.fromBufferAttribute(p, geo.index!.getX(i + k)))
+        sum += new THREE.Triangle(...(v as [THREE.Vector3, THREE.Vector3, THREE.Vector3])).getArea()
+      }
+      return sum
+    })
+    assert.ok(levels[2].count * 3 < levels[1].count * 1.6 && levels[1].count * 4 === levels[0].count, id)
+    for (const a of area) assert.ok(Math.abs(a / area[0] - 1) < 0.12, `${id}: ${area.map((x) => x.toFixed(3))}`)
+    assert.equal(pickLevel(levels, 2000), levels[0])
+    assert.equal(pickLevel(levels, 5), levels[2])
+    assert.ok(levels[1].upTo > levels[2].upTo, id)
+  }
 })

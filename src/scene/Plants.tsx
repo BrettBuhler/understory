@@ -7,6 +7,7 @@ import { type Plant, raise, stubble } from '../plants/pose.ts'
 import { PLANT_IDS, type PlantId, RECIPES } from '../plants/recipes.ts'
 import { SLOTS, useStore } from '../store.ts'
 import { type Growth, sow, tend } from './beds.ts'
+import { painted } from './painter.ts'
 import { enqueue } from './queue.ts'
 import { DIM, lift, rig, shelfY } from './rig.ts'
 
@@ -75,9 +76,14 @@ function cutPath(k: number, t: number, from: number, x: number, out: THREE.Matri
 }
 
 export function Plants({ lite }: { lite: boolean }) {
-  const foliage = useMemo(() => new Foliage(lite ? 0.6 : 0.8), [lite])
+  const foliage = useMemo(() => new Foliage(lite ? 0.6 : 0.8, (id) => painted({ of: 'blade', id })), [lite])
   // One garden per shelf: taking the cabinet apart moves them whole, and replanting redraws only one.
-  const gardens = useMemo(() => [0, 1, 2].map(() => new Garden(foliage)), [foliage])
+  const gardens = useMemo(() => [0, 1, 2].map((i) => {
+    const g = new Garden(foliage)
+    g.centre.y = shelfY(i) + SOIL + 0.8
+    if (!i) g.prepare()
+    return g
+  }), [foliage])
   useEffect(() => () => { gardens.forEach((g) => g.dispose()); foliage.dispose() }, [gardens, foliage])
   const shelves = useStore((s) => s.shelves)
   const size = useStore((s) => s.size)

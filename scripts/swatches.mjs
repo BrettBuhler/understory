@@ -1,8 +1,8 @@
 // Finish swatches cut from the same wood the model wears. node scripts/swatches.mjs
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { finish } from '../src/plants/pose.ts'
-import { woodTexture } from '../src/scene/textures.ts'
+import { finish } from '../src/plants/finish.ts'
+import { paintWood } from '../src/scene/paints.ts'
 
 const out = new URL('../src/assets/swatches/', import.meta.url).pathname
 mkdirSync(out, { recursive: true })
@@ -20,6 +20,6 @@ im = Image.merge('RGB', [c.point(lambda v, t=t: int(v * t)) for c, t in zip(im.s
 im.resize((200, 200), Image.LANCZOS).save(path, quality=82, method=6)
 `
 for (const [name, wood, tint] of [['oak', 'oak', '1,1,1'], ['walnut', 'walnut', '1,1,1'], ['black', 'oak', '0.24,0.3,0.42']]) {
-  const { image } = finish(woodTexture(wood)).map
+  const [image] = finish(paintWood(wood))
   execFileSync('python3', ['-c', PY, image.width, image.height, tint, `${out}${name}.webp`].map(String), { input: Buffer.from(image.data) })
 }

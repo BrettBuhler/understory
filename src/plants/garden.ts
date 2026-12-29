@@ -1,6 +1,10 @@
 import * as THREE from 'three'
-import { type Blade, BLADES as ALL, bladeGeometry, type BladeId, type BladeTextures, paintBlade } from './blades.ts'
-import { finish, type Sink } from './pose.ts'
+import { type Blade, BLADES as ALL, type BladeId, paintBlade } from './blades.ts'
+import { bladeGeometry } from './bladeGeometry.ts'
+import { followSize, setLevels } from './levels.ts'
+import type { Pixels } from './pixels.ts'
+import { finish } from './finish.ts'
+import type { Sink } from './pose.ts'
 import { type PlantId, type Recipe, RECIPES } from './recipes.ts'
 import {
   fruitDepthMaterial, fruitMaterial, leafDepthMaterial, leafMaterial, tubeDepthMaterial, tubeMaterial,
@@ -22,13 +26,17 @@ class Pool {
 
   private geo: THREE.BufferGeometry
 
-  constructor({ geo, mat, depth }: Shape) {
+  /** The largest instance this time round. */
+  private largest = 0
+
+  constructor({ geo, mat, depth }: Shape, centre: THREE.Vector3) {
     this.geo = geo
     this.mesh = new THREE.InstancedMesh(geo, mat, 1)
     this.mesh.customDepthMaterial = depth
     this.mesh.castShadow = true
     this.mesh.receiveShadow = true
     this.mesh.frustumCulled = false
+    followSize(this.mesh, () => this.largest, centre)
     this.reserve(128)
   }
   private reserve(n: number) {
@@ -57,9 +65,14 @@ class Pool {
     if (this.count >= this.cap) this.reserve(this.cap * 2)
     const i = this.count++
     m.toArray(this.mesh.instanceMatrix.array, i * 16)
+    const e = m.elements
+    this.largest = Math.max(this.largest, Math.hypot(e[8], e[9], e[10]))
     this.state.setXYZW(i, s0, s1, s2, s3)
     this.bend.setXYZW(i, b0, b1, b2, b3)
     this.tint.setXYZ(i, c.r, c.g, c.b)
+  }
+  begin() {
+    this.count = this.largest = 0
   }
   flush() {
     this.mesh.count = this.count
@@ -83,33 +96,32 @@ class Tubes {
   private attrs: Record<string, THREE.InstancedBufferAttribute> = {}
   private radial: number
   private along: number
-  constructor(radial: number, along: number) {
+  /** The thickest one this time round. */
+  private largest = 0
+  constructor(radial: number, along: number, centre: THREE.Vector3) {
     this.radial = radial
     this.along = along
     this.mesh = new THREE.Mesh(new THREE.InstancedBufferGeometry(), tubeMaterial())
     this.mesh.customDepthMaterial = tubeDepthMaterial()
     this.mesh.castShadow = this.mesh.receiveShadow = true
     this.mesh.frustumCulled = false
+    followSize(this.mesh, () => this.largest, centre)
     this.reserve(512)
   }
   private reserve(n: number) {
     const g = new THREE.InstancedBufferGeometry()
     const pos: number[] = []
-    const idx: number[] = []
     const { radial, along } = this
     for (let j = 0; j <= along; j++) {
       for (let i = 0; i <= radial; i++) {
         const a = (i / radial) * Math.PI * 2
         pos.push(Math.cos(a), Math.sin(a), j / along)
-        if (i < radial && j < along) {
-          const k = j * (radial + 1) + i
-          idx.push(k, k + 1, k + radial + 1, k + 1, k + radial + 2, k + radial + 1)
-        }
       }
     }
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
     g.setAttribute('normal', new THREE.Float32BufferAttribute(pos, 3))
-    g.setIndex(idx)
+    // Twelve sides, six or four: whichever keeps the outline within a third of a pixel of round.
+    setLevels(g, radial, along, radial === 12 ? [[1, 1, Infinity], [2, 1, 2.2], [3, 2, 1]] : [[1, 1, Infinity]], true)
     for (const [name, size] of [['aP0', 3], ['aP1', 3], ['aP2', 3], ['aTint', 3], ['aTube', 4]] as const) {
       const a = new THREE.InstancedBufferAttribute(new Float32Array(n * size), size)
       a.setUsage(THREE.DynamicDrawUsage)
@@ -129,6 +141,10 @@ class Tubes {
     this.attrs.aP2.setXYZ(i, c.x, c.y, c.z)
     this.attrs.aTint.setXYZ(i, tint.r, tint.g, tint.b)
     this.attrs.aTube.setXYZW(i, r0, r1, soil, phase)
+    this.largest = Math.max(this.largest, r0, r1)
+  }
+  begin() {
+    this.count = this.largest = 0
   }
   flush() {
     this.mesh.geometry.instanceCount = this.count
@@ -141,8 +157,15 @@ class Tubes {
   }
 }
 
+/** A ball with levels of detail. Its size is its radius. */
+function ball(nx: number, ny: number) {
+  const g = new THREE.SphereGeometry(1, nx, ny)
+  setLevels(g, nx, ny, [[1, 1, Infinity], [2, 2, nx / 3], [3, 3, nx / 6]])
+  return g
+}
+
 function strawberryGeometry() {
-  const g = new THREE.SphereGeometry(1, 72, 54)
+  const g = ball(72, 54)
   const p = g.attributes.position
   const col = new Float32Array(p.count * 3)
   for (let i = 0; i < p.count; i++) {
@@ -179,37 +202,78 @@ export interface Placement {
   rooted: number
 }
 
+type PaintBlade = (id: BladeId) => Generator<unknown, Pixels[]>
+const GREY: Pixels = { data: new Uint8Array([128, 128, 128, 255]), width: 1, height: 1 }
+const FLAT: Pixels = { data: new Uint8Array([128, 128, 255, 255]), width: 1, height: 1 }
+
+export function texture({ data, width, height }: Pixels, srgb: boolean) {
+  const t = new THREE.DataTexture(data, width, height, THREE.RGBAFormat)
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace
+  t.generateMipmaps = true
+  t.minFilter = THREE.LinearMipmapLinearFilter
+  t.magFilter = THREE.LinearFilter
+  t.anisotropy = 8
+  t.needsUpdate = true
+  return t
+}
+
 /** Leaf and fruit shapes with their painted textures. Slow to make, so every shelf shares one set. */
 export class Foliage {
   readonly detail: number
   private blades = new Map<BladeId, Shape>()
+  private painted = new Set<BladeId>()
   // Both from the start, so the first strawberry has nothing left to set up.
   readonly fruits = {
-    tomato: { geo: new THREE.SphereGeometry(1, 26, 18).scale(1, 0.94, 1).translate(0, -0.9, 0), mat: fruitMaterial('tomato'), depth: fruitDepthMaterial() },
+    tomato: { geo: ball(24, 18).scale(1, 0.94, 1).translate(0, -0.9, 0), mat: fruitMaterial('tomato'), depth: fruitDepthMaterial() },
     strawberry: { geo: strawberryGeometry(), mat: fruitMaterial('strawberry'), depth: fruitDepthMaterial() },
   }
-  constructor(detail = 1) {
+  private paint: PaintBlade
+  /** Being painted. Whoever needs one next carries on with it. */
+  private underway = new Map<BladeId, ReturnType<PaintBlade>>()
+
+  constructor(detail = 1, paint: PaintBlade = paintBlade) {
     this.detail = detail
+    this.paint = paint
   }
+  /** Ready to draw, painting it here and now if need be. */
   blade(id: BladeId) {
-    return this.blades.get(id) ?? this.add(id, finish(paintBlade(id)))
+    if (!this.painted.has(id)) this.wear(id, finish(paintBlade(id)))
+    return this.shape(id)
   }
-  private add(id: BladeId, tex: BladeTextures) {
-    const shape = { geo: bladeGeometry(id, this.detail), mat: leafMaterial(id, tex), depth: leafDepthMaterial(id) }
-    this.blades.set(id, shape)
+  /** Perhaps not painted yet: enough to have its shader made. */
+  shape(id: BladeId) {
+    let shape = this.blades.get(id)
+    if (!shape) {
+      shape = { geo: bladeGeometry(id, this.detail), mat: leafMaterial(id, texture(GREY, true), texture(FLAT, false)), depth: leafDepthMaterial(id) }
+      this.blades.set(id, shape)
+    }
     return shape
   }
-  /** Paint every leaf shape a species uses ahead of time, a few rows per step. */
-  *warm(id: PlantId): Generator<void> {
-    const recipe: Recipe = RECIPES[id]
-    const shapes: BladeId[] = ['cotyledon', recipe.leaf.blade]
-    if (recipe.flower) shapes.push('petal')
-    if (recipe.fruit) shapes.push('thyme') // the green star on top of the fruit
-    for (const blade of shapes) {
-      if (this.blades.has(blade)) continue
-      const tex = yield* paintBlade(blade)
-      if (!this.blades.has(blade)) this.add(blade, tex)
+  private wear(id: BladeId, [color, normal]: Pixels[]) {
+    const { mat } = this.shape(id)
+    mat.map?.dispose()
+    mat.normalMap?.dispose()
+    mat.map = texture(color, true)
+    mat.normalMap = texture(normal, false)
+    this.underway.delete(id)
+    this.painted.add(id)
+  }
+  private *colour(id: BladeId): Generator<unknown, void> {
+    while (!this.painted.has(id)) {
+      const work = this.underway.get(id) ?? this.paint(id)
+      this.underway.set(id, work)
+      const step = work.next()
+      if (step.done) this.wear(id, step.value)
+      else yield step.value
     }
+  }
+  /** Paint every leaf shape a species uses ahead of time, a little per step. */
+  *warm(id: PlantId): Generator<unknown, void> {
+    const recipe: Recipe = RECIPES[id]
+    yield* this.colour('cotyledon')
+    yield* this.colour(recipe.leaf.blade)
+    if (recipe.flower) yield* this.colour('petal')
+    if (recipe.fruit) yield* this.colour('thyme') // the green star on top of the fruit
   }
   dispose() {
     for (const { geo, mat, depth } of [...this.blades.values(), this.fruits.tomato, this.fruits.strawberry]) {
@@ -228,8 +292,10 @@ const TWIG = 0.022
 /** The plants of one shelf, drawn from a few pools: one draw call per leaf shape. */
 export class Garden implements Sink {
   group = new THREE.Group()
+  /** The middle of the plants, for judging how large they are on screen. */
+  readonly centre = new THREE.Vector3(0, 0.6, 0)
   private foliage: Foliage
-  private blades = new Map<BladeId, Pool>()
+  private blades = new Map<string, Pool>()
   private fruits: Record<'tomato' | 'strawberry', Pool>
   private tubes: Tubes
   /** Stalks too thin to show their sides, with a sixth of the triangles. */
@@ -239,21 +305,23 @@ export class Garden implements Sink {
 
   constructor(foliage: Foliage) {
     this.foliage = foliage
-    this.fruits = { tomato: new Pool(foliage.fruits.tomato), strawberry: new Pool(foliage.fruits.strawberry) }
-    this.tubes = foliage.detail < 0.7 ? new Tubes(6, 4) : new Tubes(12, 8)
-    this.twigs = foliage.detail < 1 ? new Tubes(4, 4) : new Tubes(8, 8)
+    this.fruits = { tomato: new Pool(foliage.fruits.tomato, this.centre), strawberry: new Pool(foliage.fruits.strawberry, this.centre) }
+    this.tubes = foliage.detail < 0.7 ? new Tubes(6, 4, this.centre) : new Tubes(12, 8, this.centre)
+    this.twigs = foliage.detail < 1 ? new Tubes(4, 4, this.centre) : new Tubes(8, 8, this.centre)
     this.group.add(this.tubes.mesh, this.twigs.mesh, this.fruits.tomato.mesh, this.fruits.strawberry.mesh)
+  }
+  /** Put one of each kind of leaf in the scene, painted or not, so their shaders can be made early. */
+  prepare() {
+    for (const id of ['cotyledon', 'lettuce'] as const) this.pool(id, 1, () => this.foliage.shape(id))
   }
   /** Draw one unseen fruit of each kind, and one leaf of a head, so their shaders are ready. */
   prime() {
     const NONE = new THREE.Color()
     M.makeScale(0, 0, 0)
-    for (const p of [this.fruits.tomato, this.fruits.strawberry, this.pool('lettuce')]) p.push(M, NONE, 1, 0, 0, 1, 0, 0, 0, 0)
+    for (const p of [this.fruits.tomato, this.fruits.strawberry, this.pool('lettuce', 1)]) p.push(M, NONE, 1, 0, 0, 1, 0, 0, 0, 0)
   }
   begin() {
-    this.tubes.count = this.twigs.count = 0
-    for (const p of this.blades.values()) p.count = 0
-    this.fruits.tomato.count = this.fruits.strawberry.count = 0
+    for (const p of [this.tubes, this.twigs, this.fruits.tomato, this.fruits.strawberry, ...this.blades.values()]) p.begin()
   }
   place(p: Placement) {
     this.at = p
@@ -297,11 +365,13 @@ export class Garden implements Sink {
     Y.crossVectors(Z, X).normalize()
     return M.makeBasis(X, Y, Z).scale(S.setScalar(Math.min(reach, len * 1.15))).setPosition(P)
   }
-  private pool(blade: BladeId) {
-    let pool = this.blades.get(blade)
+  /** Leaves of about the same size share a pool: small ones need far fewer triangles than the big ones beside them. */
+  private pool(blade: BladeId, size: number, shape = () => this.foliage.blade(blade)) {
+    const key = `${blade}${size < 0.13 ? 0 : size < 0.3 ? 1 : 2}`
+    let pool = this.blades.get(key)
     if (!pool) {
-      pool = new Pool(this.foliage.blade(blade))
-      this.blades.set(blade, pool)
+      pool = new Pool(shape(), this.centre)
+      this.blades.set(key, pool)
       this.group.add(pool.mesh)
     }
     return pool
@@ -311,8 +381,8 @@ export class Garden implements Sink {
     // Yellower when paler, bluer when deeper.
     const t = this.at.tone ?? 1
     tint.setRGB(tint.r * t * t, tint.g * t, tint.b)
-    const pool = this.pool(blade)
     const m = this.basis(pos, dir, up, size)
+    const pool = this.pool(blade, reachOf(m))
     const h = (m.elements[13] - this.at.soil) * this.at.rooted
     if (BLADES[blade].cupped) {
       const lean = Math.acos(Math.max(-1, Math.min(1, dir.y)))

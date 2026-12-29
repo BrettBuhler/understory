@@ -13,10 +13,11 @@ import { enqueue, runQueue } from './queue.ts'
 import { patchAll } from '../plants/patch.ts'
 import { placeLabels } from './labels.ts'
 import { Pace } from './pace.ts'
+import { painted } from './painter.ts'
 import { Plants } from './Plants.tsx'
 import { lighting, SUN } from './lighting.ts'
 import { studioLight } from './studio.ts'
-import { blank, stoneTexture } from './textures.ts'
+import { blank, tiled } from './textures.ts'
 
 plantUniforms.uSun.value.copy(SUN).normalize()
 lighting(matchMedia('(pointer: coarse)').matches ? 8 : 16)
@@ -105,16 +106,25 @@ function Director({ pace, tall, lite, still, cabinet, onLost }: { pace: Pace; ta
 
   // Runs before everything else that reads the rig.
   const frames = useRef(0)
+  /** Shaders: not asked for, being made, made. */
+  const shaders = useRef<'none' | 'making' | 'made'>('none')
   useEffect(() => {
     const canvas = gl.domElement
     const root = document.documentElement
     Object.assign(rig, { prime: true, loading: true, intro: 0 })
     frames.current = 0
+    shaders.current = 'none'
+    // Asking whether each shader worked holds everything up until it is made. The checks ask; visitors need not wait.
+    gl.debug.checkShaderErrors = import.meta.env.DEV || new URLSearchParams(location.search).has('check')
     // Usually the browser gives the GPU back. If not, fall back to pictures.
     // Unmounting also drops the context on purpose, so these must go first.
     let timer = 0
     const lost = () => { timer = window.setTimeout(onLost, 4000) }
-    const back = () => clearTimeout(timer)
+    const back = () => {
+      clearTimeout(timer)
+      // Shaders went with the old GPU context, and so did any that were still being made.
+      if (rig.prime) shaders.current = 'none'
+    }
     canvas.addEventListener('webglcontextlost', lost)
     canvas.addEventListener('webglcontextrestored', back)
     return () => {
@@ -129,9 +139,19 @@ function Director({ pace, tall, lite, still, cabinet, onLost }: { pace: Pace; ta
     const dt = Math.min(delta, 0.05)
     const E = eased.current
     // Nothing is on screen while loading, so take longer turns, but still let the page scroll.
-    if (runQueue(rig.loading ? 20 : 4) && still) invalidate()
+    if (runQueue(rig.loading ? 26 : 4) && still) invalidate()
     if (rig.prime) {
-      if (!rig.loading && ++frames.current > 3) {
+      // The browser makes all the shaders at once, on its own threads, while the leaves are painted.
+      if (shaders.current === 'none') {
+        shaders.current = 'making'
+        // Only lights that can be seen are counted.
+        scene.visible = true
+        // If it cannot be done ahead, drawing makes them anyway.
+        gl.compileAsync(scene, camera).catch(() => {}).then(() => { shaders.current = 'made' })
+      }
+      const set = !rig.loading && shaders.current === 'made'
+      scene.visible = set
+      if (set && ++frames.current > 3) {
         rig.prime = false
         document.documentElement.dataset.ready = 'true'
       }
@@ -278,7 +298,8 @@ function Stone() {
     return m
   }, [])
   useEffect(() => enqueue([(function* () {
-    const t = yield* stoneTexture()
+    const [stone] = yield* painted({ of: 'stone' })
+    const t = tiled(stone, true)
     t.repeat.set(7, 7)
     mat.map = t
   })()], { essential: true }), [mat])

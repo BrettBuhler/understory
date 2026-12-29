@@ -16,7 +16,7 @@ const run = (name, { noGl, slow, ...opts }, fn) => async () => {
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
   page.on('request', (r) => !/^(file|data|blob):/.test(r.url()) && requests.push(r.url()))
   try {
-    await page.goto(noGl ? `${url}?nogl` : url)
+    await page.goto(noGl ? `${url}?nogl` : `${url}?check`) // check: report shader errors
     if (!noGl) await page.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 })
     await page.waitForTimeout(400)
     await fn(page, ctx)

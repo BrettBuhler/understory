@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { type Blade, BLADES, type BladeId, type BladeTextures } from './blades.ts'
+import { type Blade, BLADES, type BladeId } from './blades.ts'
 import { patch, patchAll } from './patch.ts'
 
 /** Shared by every plant material, so one write per frame moves the whole garden. */
@@ -123,17 +123,17 @@ function patchLeafVertex(shader: THREE.WebGLProgramParametersWithUniforms, lit: 
 
 const DIRECT = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );'
 /** After each light is applied to the near face, add what comes through from behind. */
-const LIGHTS_THROUGH = THREE.ShaderChunk.lights_fragment_begin.replaceAll(
+const lightsThrough = () => THREE.ShaderChunk.lights_fragment_begin.replaceAll(
   DIRECT,
   `${DIRECT}
    reflectedLight.directDiffuse += lightThrough(directLight.direction, directLight.color, geometryNormal, geometryViewDir);`,
 )
 
-export function leafMaterial(id: BladeId, tex: BladeTextures) {
+export function leafMaterial(id: BladeId, map: THREE.Texture, normalMap: THREE.Texture) {
   const b: Blade = BLADES[id]
   const m = new THREE.MeshPhysicalMaterial({
-    map: tex.color,
-    normalMap: tex.normal,
+    map,
+    normalMap,
     normalScale: new THREE.Vector2(0.7, 0.7),
     roughness: 1 - b.gloss * 0.75,
     specularIntensity: 0.35 + b.gloss * 0.6,
@@ -171,7 +171,7 @@ export function leafMaterial(id: BladeId, tex: BladeTextures) {
       // New leaves are smooth; quilting comes with age.
       ['#include <normal_fragment_maps>', patch(THREE.ShaderChunk.normal_fragment_maps, 'mapN.xy *= normalScale;', 'mapN.xy *= normalScale * mix(0.2, 1.0, vLeaf.w * vLeaf.w);')],
       ['#include <lights_fragment_begin>', `// Light comes through the blade as a whole; its pleats would switch the glow on and off.
-        leafFace = normalize(vFlat) * faceDirection;\n${LIGHTS_THROUGH}`],
+        leafFace = normalize(vFlat) * faceDirection;\n${lightsThrough()}`],
       ['#include <aomap_fragment>', `
         float leafAo = vLeaf.x * vLeaf.x * mix(0.72, 1.0, smoothstep(0.0, 0.5, vLeaf.z));
         // The lamps cast no shadows, so at night the canopy's own shade stands in for them.
@@ -247,7 +247,7 @@ export function tubeMaterial() {
           return color * vTint * 0.1 * pow(1.0 - abs(dot(N, V)), 2.0) * max(0.0, dot(-V, L) + 0.4);
         }`],
       ['#include <color_fragment>', `diffuseColor.rgb *= mix(vTint, dot(vTint, vec3(0.4, 0.5, 0.1)) * vec3(0.8, 0.6, 0.85), uNight * 0.7);`],
-      ['#include <lights_fragment_begin>', LIGHTS_THROUGH],
+      ['#include <lights_fragment_begin>', lightsThrough()],
     ])
   }
   m.customProgramCacheKey = () => 'tube'

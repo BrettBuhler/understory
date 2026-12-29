@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { enqueue, runQueue } from '../src/scene/queue.ts'
+import { enqueue, runQueue, WAIT } from '../src/scene/queue.ts'
 import { rig } from '../src/scene/rig.ts'
 
 const log: string[] = []
@@ -30,4 +30,17 @@ test('a new choice jumps the queue, and dropped work never runs', () => {
   drop()
   drain()
   assert.deepEqual(log.slice(3), ['c'])
+})
+
+test('a job waiting for another thread gives its time to the next', () => {
+  log.length = 0
+  let ready = false
+  enqueue([(function* () { while (!ready) yield WAIT; log.push('picture') })(), job('plant')], { essential: true })
+  enqueue([job('later')])
+  runQueue(5)
+  assert.deepEqual(log, ['plant'])
+  assert.equal(rig.loading, true)
+  ready = true
+  drain()
+  assert.deepEqual(log, ['plant', 'picture', 'later'])
 })

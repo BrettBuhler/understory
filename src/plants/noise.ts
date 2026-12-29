@@ -25,51 +25,88 @@ function hash(x: number, y: number) {
 
 const wrap = (i: number, p: number) => ((i % p) + p) % p
 
-/** Value noise that tiles every `px` by `py` cells. */
-export function tileNoise(x: number, y: number, px: number, py: number) {
-  const xi = Math.floor(x)
-  const yi = Math.floor(y)
-  const fx = x - xi
-  const fy = y - yi
-  const u = fx * fx * (3 - 2 * fx)
-  const v = fy * fy * (3 - 2 * fy)
-  const x0 = wrap(xi, px)
-  const x1 = wrap(xi + 1, px)
-  const y0 = wrap(yi, py)
-  const y1 = wrap(yi + 1, py)
-  return mix(mix(hash(x0, y0), hash(x1, y0), u), mix(hash(x0, y1), hash(x1, y1), u), v)
-}
-
-export function tileFbm(x: number, y: number, px: number, py: number, octaves = 4) {
-  let sum = 0
-  let amp = 0.5
-  let f = 1
-  for (let i = 0; i < octaves; i++) {
-    sum += amp * tileNoise(x * f, y * f, px * f, py * f)
-    f *= 2
-    amp *= 0.5
+/**
+ * Value noise that tiles every `px` by `py` cells. Textures are painted along rows, where the next pixel
+ * is usually in the same cell, so each noise remembers the corners of the last one.
+ */
+export function tileNoise(px: number, py: number) {
+  let xi = NaN, yi = NaN
+  let a = 0, b = 0, c = 0, d = 0
+  return (x: number, y: number) => {
+    const X = Math.floor(x)
+    const Y = Math.floor(y)
+    if (X !== xi || Y !== yi) {
+      const x0 = wrap(X, px)
+      const y0 = wrap(Y, py)
+      const x1 = wrap(X + 1, px)
+      const y1 = wrap(Y + 1, py)
+      if (X === xi + 1 && Y === yi) {
+        a = b
+        c = d
+      } else {
+        a = hash(x0, y0)
+        c = hash(x0, y1)
+      }
+      b = hash(x1, y0)
+      d = hash(x1, y1)
+      xi = X
+      yi = Y
+    }
+    const fx = x - X
+    const fy = y - Y
+    const u = fx * fx * (3 - 2 * fx)
+    const v = fy * fy * (3 - 2 * fy)
+    return mix(mix(a, b, u), mix(c, d, u), v)
   }
-  return sum / (1 - 0.5 ** octaves)
 }
 
+/** Several sizes of the same noise on top of each other. */
+export function tileFbm(px: number, py: number, octaves = 4) {
+  const layers = Array.from({ length: octaves }, (_, i) => tileNoise(px * 2 ** i, py * 2 ** i))
+  const total = 1 - 0.5 ** octaves
+  return (x: number, y: number) => {
+    let sum = 0
+    let amp = 0.5
+    let f = 1
+    for (let i = 0; i < octaves; i++) {
+      sum += amp * layers[i](x * f, y * f)
+      f *= 2
+      amp *= 0.5
+    }
+    return sum / total
+  }
+}
+
+const cells = new Float64Array(18)
+let cellX = NaN
+let cellY = NaN
 /** Distance to the nearest cell wall: the fine net of veins between the big ones. */
 export function cellWall(x: number, y: number) {
   const xi = Math.floor(x)
   const yi = Math.floor(y)
+  if (xi !== cellX || yi !== cellY) {
+    let k = 0
+    for (let j = -1; j <= 1; j++) {
+      for (let i = -1; i <= 1; i++) {
+        const cx = xi + i
+        const cy = yi + j
+        cells[k++] = cx + 0.15 + 0.7 * hash(cx, cy)
+        cells[k++] = cy + 0.15 + 0.7 * hash(cx + 91, cy + 37)
+      }
+    }
+    cellX = xi
+    cellY = yi
+  }
   let f1 = 9
   let f2 = 9
-  for (let j = -1; j <= 1; j++) {
-    for (let i = -1; i <= 1; i++) {
-      const cx = xi + i
-      const cy = yi + j
-      const dx = cx + 0.15 + 0.7 * hash(cx, cy) - x
-      const dy = cy + 0.15 + 0.7 * hash(cx + 91, cy + 37) - y
-      const d = dx * dx + dy * dy
-      if (d < f1) {
-        f2 = f1
-        f1 = d
-      } else if (d < f2) f2 = d
-    }
+  for (let k = 0; k < 18; k += 2) {
+    const dx = cells[k] - x
+    const dy = cells[k + 1] - y
+    const d = dx * dx + dy * dy
+    if (d < f1) {
+      f2 = f1
+      f1 = d
+    } else if (d < f2) f2 = d
   }
   return Math.sqrt(f2) - Math.sqrt(f1)
 }

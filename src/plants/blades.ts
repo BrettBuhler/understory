@@ -1,4 +1,4 @@
-import * as THREE from 'three'
+import type { Pixels } from './pixels.ts'
 import { cellWall, clamp, mix, smooth, tileFbm } from './noise.ts'
 
 /**
@@ -163,6 +163,12 @@ function widest(b: Blade) {
   return w
 }
 
+const RIB = tileFbm(61, 53, 2)
+const PUFF = tileFbm(47, 43, 2)
+const WOBBLE = tileFbm(83, 79, 2)
+const PATCH = tileFbm(71, 67, 2)
+const MOTTLE = tileFbm(97, 89, 4)
+
 /** Vein strength and pillow height at a point on the blade. */
 export function bladeField(b: Blade, u: number, v: number) {
   const a = Math.abs(u)
@@ -183,12 +189,12 @@ export function bladeField(b: Blade, u: number, v: number) {
   // Side veins leave the midrib and sweep toward the tip, offset left to right. Distance is
   // measured on the leaf, not in u, so they run out through the edge instead of bunching at the tip.
   const reach = a * Math.min(1, w / widest(b))
-  const uneven = (tileFbm(v * 3 + (u < 0 ? 9.7 : 1.3), reach * 1.5, 61, 53, 2) - 0.5) * 0.9
+  const uneven = (RIB(v * 3 + (u < 0 ? 9.7 : 1.3), reach * 1.5) - 0.5) * 0.9
   const q = (v ** 0.92 - b.veins.sweep * reach ** 1.2 * (1 - 0.3 * v)) * n + (u < 0 ? 0.42 : 0) + uneven
   const d = Math.abs(q - Math.round(q)) * 2
   const tip = 1 - smooth(0.72, 0.95, v)
   const side = (1 - smooth(0, b.veins.width * 2.4 * (1 - 0.65 * a), d)) * (1 - smooth(0.7, 1, a) * 0.85) * smooth(-0.02, 0.05, q / n) * tip
-  const puff = smooth(-0.15, 1, d) * (0.75 + 0.5 * tileFbm(v * 4, u * 2 + 7, 47, 43, 2))
+  const puff = smooth(-0.15, 1, d) * (0.75 + 0.5 * PUFF(v * 4, u * 2 + 7))
   // Cross veins split each rib into domes, staggered from one rib to the next.
   const cross = reach * 3.1 + Math.floor(q) * 0.37 + uneven * 0.6
   const dome = Math.sin((cross - Math.floor(cross)) * Math.PI) ** 0.8
@@ -197,73 +203,16 @@ export function bladeField(b: Blade, u: number, v: number) {
   return { vein: Math.max(mid, side * 0.8), height: pillow }
 }
 
-function bladePoint(b: Blade, u: number, v: number, out: THREE.Vector3) {
-  const w = b.width(v)
-  const z = v + (b.shear ? b.shear(u, v) : 0)
-  const { height } = bladeField(b, u, v)
-  const [ra, rn] = b.ruffle
-  const a = Math.abs(u)
-  const wave = Math.sin(v * rn * 6.283 + (u < 0 ? 2.1 : 0)) + 0.45 * Math.sin(v * rn * 10.1 + (u < 0 ? 0.6 : 3.3))
-  const y = height * b.pucker + ra * a ** 2.2 * wave * smooth(0.05, 0.35, v) - b.arch * w * u * u
-  return out.set(u * w, y, z)
-}
-
-export function bladeGeometry(id: BladeId, detail = 1) {
-  const b: Blade = BLADES[id]
-  const [gx, gy] = b.grid ?? [12, 18]
-  const nx = Math.max(4, 2 * Math.round((gx * detail) / 2))
-  const ny = Math.max(5, Math.round(gy * detail))
-  const pos: number[] = []
-  const uv: number[] = []
-  const idx: number[] = []
-  const p = new THREE.Vector3()
-  for (let j = 0; j <= ny; j++) {
-    // Slightly denser rows near both ends, where the outline turns fastest.
-    const t = j / ny
-    const v = mix(t, 0.5 - 0.5 * Math.cos(t * Math.PI), 0.55)
-    for (let i = 0; i <= nx; i++) {
-      const u = (i / nx) * 2 - 1
-      bladePoint(b, u, v, p)
-      pos.push(p.x, p.y, p.z)
-      uv.push(u * 0.5 + 0.5, v)
-      if (i < nx && j < ny) {
-        const k = j * (nx + 1) + i
-        idx.push(k, k + nx + 1, k + 1, k + 1, k + nx + 1, k + nx + 2)
-      }
-    }
-  }
-  const g = new THREE.BufferGeometry()
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
-  g.setIndex(idx)
-  // Normals from the surface itself, sampled just inside the ends where the outline closes.
-  const nor: number[] = []
-  const e = 0.02
-  const a = new THREE.Vector3(), c = new THREE.Vector3(), du = new THREE.Vector3(), dv = new THREE.Vector3()
-  for (let k = 0; k < uv.length; k += 2) {
-    const u = clamp(uv[k] * 2 - 1, -0.97, 0.97)
-    const v = clamp(uv[k + 1], 0.06, 0.94)
-    du.subVectors(bladePoint(b, u + e, v, a), bladePoint(b, u - e, v, c))
-    dv.subVectors(bladePoint(b, u, v + e, a), bladePoint(b, u, v - e, c))
-    dv.cross(du).normalize()
-    nor.push(dv.x, dv.y, dv.z)
-  }
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
-  return g
-}
-
 const rgb = (hex: string) => {
   const n = parseInt(hex.slice(1), 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
-export interface BladeTextures { color: THREE.DataTexture; normal: THREE.DataTexture }
-
 /**
  * Colour map (alpha = how much light the leaf lets through) and normal map.
  * Yields every few rows, so new species can be painted between frames.
  */
-export function* paintBlade(id: BladeId, size = 192): Generator<void, BladeTextures> {
+export function* paintBlade(id: BladeId, size = 192): Generator<void, [color: Pixels, normal: Pixels]> {
   const b: Blade = BLADES[id]
   const W = size
   const H = Math.round(size * 1.5)
@@ -281,10 +230,10 @@ export function* paintBlade(id: BladeId, size = 192): Generator<void, BladeTextu
     for (let i = 0; i < W; i++) {
       const u = ((i + 0.5) / W) * 2 - 1
       const f = bladeField(b, u, v)
-      const wob = tileFbm(u * 6 + 3, v * 9, 83, 79, 2) - 0.5
+      const wob = WOBBLE(u * 6 + 3, v * 9) - 0.5
       const wall = net > 0 ? smooth(0, 0.24, cellWall((u * w * 3.2 + wob * 0.12) * aspect, (v * 3.2 - wob * 0.12) * aspect)) : 1
-      const cell = mix(1, wall, smooth(0.35, 0.65, tileFbm(u * 3 + 11, v * 5, 71, 67, 2)))
-      const mottle = mix(0.5, tileFbm(u * 2 + 5, v * 5, 97, 89, 4), b.veins.count ? 1 : 0.25)
+      const cell = mix(1, wall, smooth(0.35, 0.65, PATCH(u * 3 + 11, v * 5)))
+      const mottle = mix(0.5, MOTTLE(u * 2 + 5, v * 5), b.veins.count ? 1 : 0.25)
       const k = j * W + i
       h[k] = f.height * b.pucker * 0.8 + cell * net * 0.0035 - f.vein * 0.006 + mottle * 0.004
       const shade = 0.8 + 0.34 * mottle + 0.1 * f.height * cell
@@ -314,15 +263,5 @@ export function* paintBlade(id: BladeId, size = 192): Generator<void, BladeTextu
       normal[k * 4 + 3] = 255
     }
   }
-  const make = (data: Uint8Array<ArrayBuffer>, srgb: boolean) => {
-    const t = new THREE.DataTexture(data, W, H, THREE.RGBAFormat)
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace
-    t.generateMipmaps = true
-    t.minFilter = THREE.LinearMipmapLinearFilter
-    t.magFilter = THREE.LinearFilter
-    t.anisotropy = 8
-    t.needsUpdate = true
-    return t
-  }
-  return { color: make(color, true), normal: make(normal, false) }
+  return [{ data: color, width: W, height: H }, { data: normal, width: W, height: H }]
 }

@@ -42,4 +42,6 @@ export function lighting(samples: number) {
     lVector += bar * clamp(-dot(lVector, bar), -${BAR.toFixed(2)}, ${BAR.toFixed(2)});`),
   'light.color *= getDistanceAttenuation( lightDistance, pointLight.distance, pointLight.decay );', `light.color *= getDistanceAttenuation(lightDistance, pointLight.distance, pointLight.decay)
       * smoothstep(-0.05, 0.45, dot(lVector, (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));`)
+  // By day the lamps are off, so skip their sums.
+  C.lights_fragment_begin = patch(C.lights_fragment_begin, /(pointLight = pointLights\[ i \];)([\s\S]*?)(\s*\}\s*#pragma unroll_loop_end)/, (_, a, b, c) => `${a}\nif (pointLight.color.r > 0.0) {${b}\n}${c}`)
 }

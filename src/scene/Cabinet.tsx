@@ -7,7 +7,9 @@ import { type Finish, type Size, useStore } from '../store.ts'
 import { DIM, lift, rig, shelfY } from './rig.ts'
 import { patch, patchAll } from '../plants/patch.ts'
 import { enqueue } from './queue.ts'
-import { blank, boardUV, brushedTexture, type Timber, woodTexture, type WoodTextures } from './textures.ts'
+import { painted } from './painter.ts'
+import { paintSteel, type Timber } from './paints.ts'
+import { blank, boardUV, tiled, type WoodTextures } from './textures.ts'
 
 const { w, d, base, tray, top } = DIM
 const POST = 0.24
@@ -43,7 +45,7 @@ function bayShade(m: THREE.MeshStandardMaterial) {
 
 function useMaterials(finish: Finish) {
   const shared = useMemo(() => {
-    const brushed = brushedTexture()
+    const brushed = tiled(paintSteel(), false)
     const steel = new THREE.MeshStandardMaterial({ color: '#dfe3e1', metalness: 0.9, roughness: 0.6, roughnessMap: brushed, bumpMap: brushed, bumpScale: 0.1, envMapIntensity: 1.35 })
     const glass = new THREE.MeshPhysicalMaterial({
       color: '#dfeee6', transparent: true, opacity: 0.07, roughness: 0.08, metalness: 0, depthWrite: false, specularIntensity: 0.55, envMapIntensity: 0.7,
@@ -82,7 +84,11 @@ function useMaterials(finish: Finish) {
       shared.wood.bumpMap = t.rough
       shared.wood.bumpScale = finish === 'black' ? -1.8 : -0.4
     }
-    const paint = function* (k: Timber) { return (shared.timber[k] ??= yield* woodTexture(k)) }
+    const paint = function* (id: Timber) {
+      if (shared.timber[id]) return shared.timber[id]
+      const [map, rough] = yield* painted({ of: 'wood', id })
+      return (shared.timber[id] ??= { map: tiled(map, true), rough: tiled(rough, false) })
+    }
     if (shared.timber[kind]) return wear(shared.timber[kind])
     const other = enqueue([paint(kind === 'oak' ? 'walnut' : 'oak')])
     // The first timber has to be there before the cabinet is shown.
@@ -129,6 +135,8 @@ function Pane({ size, at, m }: { size: [number, number, number]; at: [number, nu
   )
 }
 
+const LUMP = tileFbm(997, 991, 4)
+const GRIT = tileFbm(997, 991, 2)
 function soilGeometry(seed: number) {
   const g = new THREE.PlaneGeometry(w - 0.68, d - 0.42, 110, 50).rotateX(-Math.PI / 2)
   const p = g.attributes.position
@@ -136,8 +144,8 @@ function soilGeometry(seed: number) {
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i) + seed * 7.3 + 40
     const z = p.getZ(i) + 40
-    const lump = tileFbm(x * 2.2, z * 2.2, 997, 991, 4)
-    const grit = tileFbm(x * 9, z * 9, 997, 991, 2)
+    const lump = LUMP(x * 2.2, z * 2.2)
+    const grit = GRIT(x * 9, z * 9)
     p.setY(i, 0.03 + (lump - 0.5) * 0.13 + (grit - 0.5) * 0.1)
     const t = 0.45 + 0.75 * grit * lump
     col.set([0.105 * t, 0.068 * t, 0.045 * t], i * 3)
